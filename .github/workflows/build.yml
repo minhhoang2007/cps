@@ -1,0 +1,143 @@
+# Builds and tests CPS on Windows, macOS and Linux on every push.
+# Push a tag like v1.0.0 to also publish CPS-Setup.exe and CPS-mac.dmg as a GitHub release.
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Download the compilers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $t = $env:RUNNER_TEMP
+          gh release download --repo skeeto/w64devkit --pattern "w64devkit-x64-*.7z.exe" --output w64devkit.7z.exe
+          .\w64devkit.7z.exe -y -o"$t" | Out-Null
+          gh release download 14.2.0posix-19.1.1-12.0.0-ucrt-r2 --repo brechtsanders/winlibs_mingw `
+            --pattern "winlibs-x86_64-posix-seh-gcc-14.2.0-mingw-w64ucrt-12.0.0-r2.7z" --output gcc14.7z
+          gh release download 13.2.0posix-18.1.5-11.0.1-ucrt-r8 --repo brechtsanders/winlibs_mingw `
+            --pattern "winlibs-x86_64-posix-seh-gcc-13.2.0-mingw-w64ucrt-11.0.1-r8.7z" --output gcc13.7z
+          7z x gcc14.7z -o"$t\gcc14" -y | Out-Null
+          7z x gcc13.7z -o"$t\gcc13" -y | Out-Null
+          & "$t\w64devkit\bin\g++.exe" --version
+          & "$t\gcc14\mingw64\bin\g++.exe" --version
+          & "$t\gcc13\mingw64\bin\g++.exe" --version
+
+      - name: Build CPS.exe and CPS-Setup.exe
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress | Out-Null
+          pip install pyinstaller pywebview
+          $t = $env:RUNNER_TEMP
+          python windows/build.py --installer `
+            --compiler "gcc-14.2=$t\gcc14\mingw64" `
+            --compiler "gcc-13.2=$t\gcc13\mingw64" `
+            --compiler "gcc-latest=$t\w64devkit"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Item dist\CPS-Setup.exe | Select-Object Name, Length
+
+      - name: Install it and test every compiler
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\CPS install"   # a space in the path on purpose
+          Start-Process -Wait -FilePath dist\CPS-Setup.exe -ArgumentList `
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART', "/DIR=`"$dir`"", '/TYPE=all'
+          Get-ChildItem "$dir\compilers" | Select-Object Name
+          $env:CPS_DATA = "$env:RUNNER_TEMP\cps data"
+          Start-Process -FilePath "$dir\CPS.exe" -ArgumentList "--server-only"
+          python tests/smoke.py --all
+          $code = $LASTEXITCODE
+          Get-Content "$env:CPS_DATA\server.log" -ErrorAction SilentlyContinue
+          exit $code
+
+      - name: Screenshot of the window
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Get-Process CPS -ErrorAction SilentlyContinue | Stop-Process -Force
+          $env:CPS_DATA = "$env:RUNNER_TEMP\cps shot"
+          Start-Process -FilePath "$env:RUNNER_TEMP\CPS install\CPS.exe"
+          Start-Sleep -Seconds 20
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $img.Save("$PWD\dist\windows-screenshot.png")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CPS-windows
+          path: |
+            dist/CPS-Setup.exe
+            dist/windows-screenshot.png
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test with the system Python and Apple clang (what a fresh Mac has)
+        run: |
+          CPS_DATA="$RUNNER_TEMP/cps" CPS_CXX=/usr/bin/clang++ /usr/bin/python3 app/server.py --no-open &
+          SERVER=$!
+          python3 tests/smoke.py
+          kill $SERVER
+      - name: Test with Homebrew GCC
+        run: |
+          CPS_DATA="$RUNNER_TEMP/cps-gcc" CPS_PORT=7778 python3 app/server.py --no-open &
+          python3 tests/smoke.py http://127.0.0.1:7778
+      - name: Build CPS.app
+        run: bash build.sh --dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CPS-mac
+          path: build/CPS-mac.dmg
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test with g++
+        run: |
+          CPS_DATA="$RUNNER_TEMP/cps" python3 app/server.py --no-open &
+          python3 tests/smoke.py
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+      # Records that these exact files were built by this workflow from this commit.
+      # Anyone can check a download with: gh attestation verify <file> --repo <owner>/cps
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            CPS-windows/CPS-Setup.exe
+            CPS-mac/CPS-mac.dmg
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            CPS-windows/CPS-Setup.exe
+            CPS-mac/CPS-mac.dmg
+          body: |
+            **Windows 10/11:** download `CPS-Setup.exe` and run it. g++ is included; you can pick GCC 14.2, 13.2 or the newest GCC.
+            **macOS 11+:** download `CPS-mac.dmg`, open it and drag CPS into Applications.
+            See the README for first-launch steps and for how to check that a download was built from this repository.
