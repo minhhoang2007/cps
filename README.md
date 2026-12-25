@@ -1,25 +1,25 @@
 # CPS
 
-A small C++ editor for competitive programming on Windows and Mac. Paste the sample tests next to your code, press Ctrl+Enter (⌘↵ on a Mac), and see the output of every test at once.
+CPS is a lightweight C++ editor for competitive programming. Paste the sample tests next to your code, press Ctrl+Enter (⌘↵ on a Mac), and every test runs at once, with its output, time and memory.
 
 ![CPS](docs/screenshot.png)
 
 ## Install
 
-Download it from [Releases](../../releases).
+Get the latest version from [Releases](../../releases).
 
-- **Windows 10/11**: run `CPS-Setup.exe` and pick a g++ version. If Windows shows a warning, click **More info**, then **Run anyway**.
-- **macOS 11+**: open `CPS-mac.dmg`, drag CPS into Applications, then run this once in Terminal:
+- **Windows 10/11**: run `CPS-Setup.exe` and pick a g++ version. The app isn't signed, so Windows may show a warning. Click **More info**, then **Run anyway**.
+- **macOS 11+**: open `CPS-mac.dmg` and drag CPS into Applications. The app isn't notarized by Apple, so run this once in Terminal before opening it:
 
   ```bash
   xattr -dr com.apple.quarantine /Applications/CPS.app
   ```
 
-To check a download: `gh attestation verify <file> --repo minhhoang2007/cps`
+To verify a download, run `gh attestation verify <file> --repo minhhoang2007/cps`.
 
 ## Run from source
 
-With Python 3 and g++ installed:
+You need Python 3 and g++.
 
 ```bash
 ./run.sh
